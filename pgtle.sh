@@ -889,8 +889,7 @@ generate_register_version() {
     echo "SELECT pg_temp.\"${REGISTER_FUNCTION}\"("
     echo "  '${FROM_VERSION}',"
     wrap_sql_content "$sql_file"
-    echo ")"
-    echo ";"
+    echo ");"
     echo
 }
 
@@ -904,8 +903,7 @@ generate_register_update_path() {
     echo "  '${TO_VERSION}',"
     wrap_sql_content "$upgrade_file"
     echo "  , '${FROM_VERSION}'"
-    echo ")"
-    echo ";"
+    echo ");"
     echo
 }
 
