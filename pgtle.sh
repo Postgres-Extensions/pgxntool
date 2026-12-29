@@ -68,9 +68,9 @@
 #     1.0.0-1.4.0  means >= 1.0.0 and < 1.4.0 (excludes 1.4.0)
 #
 # SUPPORTED VERSIONS
-#   1.0.0-1.4.0  pg_tle 1.0.0 through 1.3.x (no uninstall function, no schema parameter)
-#   1.4.0-1.5.0  pg_tle 1.4.0 through 1.4.x (has uninstall function, no schema parameter)
-#   1.5.0+       pg_tle 1.5.0 and later (has uninstall function, schema parameter support)
+#   1.0.0-1.4.0  pg_tle 1.0.0 through 1.3.x (no schema parameter)
+#   1.4.0-1.5.0  pg_tle 1.4.0 through 1.4.x (no schema parameter)
+#   1.5.0+       pg_tle 1.5.0 and later (schema parameter support)
 #
 # EXAMPLES
 #   # Generate all versions (default)
@@ -762,12 +762,14 @@ generate_register_function() {
         requires_sql="ARRAY[${REQUIRES_ARRAY}]"
     fi
 
-    # pg_tle 1.0.0-1.4.0 can't re-register the default version with
-    # install_extension (1.0.0-1.0.4 raise "already installed" on a second
-    # call), so there it is registered like any other non-base version.
-    local refresh_default=true install_args="" schema_check=false
-    if [ "$capability" = "no_uninstall_no_schema" ]; then
-        refresh_default=false
+    # In 1.0.0-1.4.0 the default version goes through
+    # install_extension_version_sql like any other version once the extension
+    # exists, because install_extension raises "already installed" there on
+    # at least 1.0.0-1.0.4.
+    local default_clause="" install_args="" schema_check=false
+    if [ "$capability" != "no_uninstall_no_schema" ]; then
+        default_clause="
+        OR v_version = c_default_version"
     fi
     local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
@@ -778,7 +780,7 @@ generate_register_function() {
 
     cat <<SQLEOF
 -- Registers one version or upgrade path unless already registered
-CREATE FUNCTION pg_temp.${REGISTER_FUNCTION}(v_version text, v_sql text, v_update_from text DEFAULT NULL)
+CREATE FUNCTION pg_temp."${REGISTER_FUNCTION}"(v_version text, v_sql text, v_update_from text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
 DECLARE
   c_ext CONSTANT text := '${EXTENSION}';
@@ -843,8 +845,7 @@ SQLEOF
   IF v_update_from IS NOT NULL
   THEN
     PERFORM pgtle.install_update_path(c_ext, v_update_from, v_version, v_sql);
-  ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)
-        OR (v_version = c_default_version AND ${refresh_default})
+  ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)${default_clause}
   THEN
     PERFORM pgtle.install_extension(c_ext, v_version, c_comment, v_sql, c_requires${install_args});
   ELSE
@@ -863,7 +864,7 @@ generate_register_version() {
     extract_version_from_filename "$sql_file"
 
     echo "-- Register version $FROM_VERSION"
-    echo "SELECT pg_temp.${REGISTER_FUNCTION}("
+    echo "SELECT pg_temp.\"${REGISTER_FUNCTION}\"("
     echo "  '${FROM_VERSION}',"
     wrap_sql_content "$sql_file"
     echo ")"
@@ -877,7 +878,7 @@ generate_register_update_path() {
     extract_version_from_filename "$upgrade_file"
 
     echo "-- Register upgrade path: $FROM_VERSION -> $TO_VERSION"
-    echo "SELECT pg_temp.${REGISTER_FUNCTION}("
+    echo "SELECT pg_temp.\"${REGISTER_FUNCTION}\"("
     echo "  '${TO_VERSION}',"
     wrap_sql_content "$upgrade_file"
     echo "  , '${FROM_VERSION}'"
@@ -952,7 +953,7 @@ EOF
 -- Set default version
 SELECT pgtle.set_default_version('${EXTENSION}', '${DEFAULT_VERSION}');
 
-DROP FUNCTION pg_temp.${REGISTER_FUNCTION}(text, text, text);
+DROP FUNCTION pg_temp."${REGISTER_FUNCTION}"(text, text, text);
 
 COMMIT;
 EOF
