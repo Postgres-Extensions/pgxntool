@@ -58,6 +58,13 @@
 #       - Executes all SQL files in that directory via psql
 #       - Assumes PG* environment variables are configured for psql
 #
+# ENVIRONMENT
+#   PGXNTOOL_PGTLE_REREGISTER_VERSIONS
+#       Space-separated versions to re-register on every run, unless the
+#       extension is created (default: stable; empty means none). Applies to
+#       a listed version and to upgrade paths from or to it. Entries must not
+#       contain a single quote. make exports it from base.mk.
+#
 # VERSION NOTATION
 #   X.Y.Z+       Works on pg_tle >= X.Y.Z
 #   X.Y.Z-A.B.C  Works on pg_tle >= X.Y.Z and < A.B.C
@@ -686,6 +693,27 @@ wrap_sql_content() {
     echo "  ${PGTLE_DELIMITER}"
 }
 
+# Sets REREGISTER_ARRAY to the SQL array literal for
+# PGXNTOOL_PGTLE_REREGISTER_VERSIONS ('stable' when unset; empty stays empty).
+build_reregister_array() {
+    local list="${PGXNTOOL_PGTLE_REREGISTER_VERSIONS-stable}" entry
+    local entries=()
+    set -f
+    for entry in $list; do
+        case "$entry" in
+            *\'*) set +f; die 1 "PGXNTOOL_PGTLE_REREGISTER_VERSIONS entry contains a single quote: $entry" ;;
+        esac
+        entries+=("'${entry}'")
+    done
+    set +f
+    if [ ${#entries[@]} -eq 0 ]; then
+        REREGISTER_ARRAY="ARRAY[]::text[]"
+    else
+        local IFS=,
+        REREGISTER_ARRAY="ARRAY[${entries[*]}]"
+    fi
+}
+
 build_requires_array() {
     # Input: "plpgsql, other_ext, another"
     # Output: 'plpgsql', 'other_ext', 'another'
@@ -752,7 +780,8 @@ EOF
 # through. It registers a version (or upgrade path) only when its script isn't
 # registered yet, and raises if the script is registered with different SQL.
 # Nothing is ever uninstalled: pg_tle can't unregister an extension that has
-# been CREATEd. This extension's details are baked into the body so each call
+# been CREATEd. Versions in PGXNTOOL_PGTLE_REREGISTER_VERSIONS are dropped and
+# registered again instead, unless the extension is created. This extension's details are baked into the body so each call
 # stays short. $1 is the pg_tle capability.
 generate_register_function() {
     local capability="$1"
@@ -768,7 +797,8 @@ generate_register_function() {
         OR v_version = c_default_version"
     fi
     local schema_select="" schema_into="" schema_decls=""
-    local check_condition="v_script_registered"
+    build_reregister_array
+    local check_condition="v_script_registered AND NOT v_reregister"
     # On 1.0.0-1.4.0 a changed requires is an error even before the default
     # version's script is registered: 1.0.0-1.0.4 can't call install_extension
     # for a second version, so requires can't be refreshed there.
@@ -796,6 +826,8 @@ DECLARE
   c_default_version CONSTANT text := '${DEFAULT_VERSION}';
   c_comment CONSTANT text := '${COMMENT}';
   c_requires CONSTANT text[] := ${requires_sql};
+  c_reregister_versions CONSTANT text[] := ${REREGISTER_ARRAY};
+  v_reregister boolean;
   v_script text;
   v_registered text;
   v_script_registered boolean;
@@ -811,7 +843,11 @@ BEGIN
   -- Not available_extension_versions(): it also lists upgrade-path-only versions, which have no script function.
   v_script_registered := to_regprocedure(format('pgtle.%I()', v_script)) IS NOT NULL;
 
-  IF v_script_registered
+  v_reregister := (v_version = ANY(c_reregister_versions) OR v_update_from = ANY(c_reregister_versions))
+    AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = c_ext)
+  ;
+
+  IF v_script_registered AND NOT v_reregister
   THEN
     EXECUTE format('SELECT pgtle.%I()', v_script) INTO v_registered;
     IF v_registered IS DISTINCT FROM v_sql
@@ -850,6 +886,13 @@ SQLEOF
 SQLEOF
     fi
     cat <<SQLEOF
+  END IF;
+
+  IF v_script_registered AND v_reregister
+  THEN
+    -- Not pgtle.uninstall_extension(name, version): it refuses to remove the default version when others exist
+    EXECUTE format('DROP FUNCTION pgtle.%I()', v_script);
+    v_script_registered := false;
   END IF;
 
   IF v_script_registered
