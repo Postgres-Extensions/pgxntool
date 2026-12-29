@@ -62,8 +62,8 @@
 #   PGXNTOOL_PGTLE_REREGISTER_VERSIONS
 #       Space-separated versions to re-register on every run, unless the
 #       extension is created (default: stable; empty means none). Applies to
-#       a listed version and to upgrade paths from or to it. Entries must not
-#       contain a single quote. make exports it from base.mk.
+#       a listed version and to upgrade paths from or to it. Entries may
+#       contain only letters, digits and . _ + - . make exports it from base.mk.
 #
 # VERSION NOTATION
 #   X.Y.Z+       Works on pg_tle >= X.Y.Z
@@ -701,9 +701,11 @@ build_reregister_array() {
     local entries=()
     set -f
     for entry in $list; do
-        case "$entry" in
-            *\'*) set +f; die 1 "PGXNTOOL_PGTLE_REREGISTER_VERSIONS entry contains a single quote: $entry" ;;
-        esac
+        if [[ ! "$entry" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            set +f
+            die 1 "Invalid PGXNTOOL_PGTLE_REREGISTER_VERSIONS entry: $entry
+       Entries may contain only letters, digits and . _ + -"
+        fi
         entries+=("'${entry}'")
     done
     set +f
@@ -780,10 +782,12 @@ EOF
 # Emit pg_temp.${REGISTER_FUNCTION}(), which every registration call below goes
 # through. It registers a version (or upgrade path) only when its script isn't
 # registered yet, and raises if the script is registered with different SQL.
-# Nothing is ever uninstalled: pg_tle can't unregister an extension that has
-# been CREATEd. Versions in PGXNTOOL_PGTLE_REREGISTER_VERSIONS are dropped and
-# registered again instead, unless the extension is created. This extension's details are baked into the body so each call
-# stays short. $1 is the pg_tle capability.
+# Exception: a version (or upgrade path from or to it) listed in
+# PGXNTOOL_PGTLE_REREGISTER_VERSIONS has its one script dropped and registered
+# again, unless the extension is created. The extension itself is never
+# uninstalled, because pg_tle can't unregister one that has been CREATEd.
+# This extension's details are baked into the body so each call stays short.
+# $1 is the pg_tle capability.
 generate_register_function() {
     local capability="$1"
     local requires_sql="NULL::text[]"

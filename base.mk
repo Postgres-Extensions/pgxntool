@@ -593,6 +593,12 @@ testdeps: pgtap
 # _PGXNTOOL_CONTROL_FILES is defined above (for control.mk dependencies)
 _PGXNTOOL_EXTENSIONS = $(basename $(_PGXNTOOL_CONTROL_FILES))
 
+# Space-separated versions that pgtle.sh's generated SQL re-registers every run
+# unless the extension is created (empty means none). Exported so that the
+# environment, a Makefile and the make command line all reach pgtle.sh.
+PGXNTOOL_PGTLE_REREGISTER_VERSIONS ?= stable
+export PGXNTOOL_PGTLE_REREGISTER_VERSIONS
+
 # Main target
 # Depend on 'all' to ensure versioned SQL files are generated first
 # Depend on control.mk (which defines EXTENSION__CURRENT_VERSION__FILES)
@@ -603,12 +609,6 @@ _PGXNTOOL_EXTENSIONS = $(basename $(_PGXNTOOL_CONTROL_FILES))
 # environment variables, and PGTLE_VERSION is a natural name for a CI job's
 # "which pg_tle to test against" env var (see issue #78) -- that collided
 # with this variable silently instead of erroring.
-# Space-separated versions that pgtle.sh's generated SQL re-registers every run
-# unless the extension is created (empty means none). Exported so that the
-# environment, a Makefile and the make command line all reach pgtle.sh.
-PGXNTOOL_PGTLE_REREGISTER_VERSIONS ?= stable
-export PGXNTOOL_PGTLE_REREGISTER_VERSIONS
-
 .PHONY: pgtle
 pgtle: all control.mk $(_PGXNTOOL_CONTROL_FILES)
 	@$(foreach ext,$(_PGXNTOOL_EXTENSIONS),\
