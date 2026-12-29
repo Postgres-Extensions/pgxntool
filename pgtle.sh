@@ -764,9 +764,9 @@ generate_register_function() {
 
     # In 1.0.0-1.4.0 the default version goes through
     # install_extension_version_sql like any other version once the extension
-    # exists, because install_extension raises "already installed" there on
-    # at least 1.0.0-1.0.4.
-    # That also means a changed requires can't be applied there: on pg_tle
+    # exists: pg_tle 1.0.0-1.0.4 create the control function with plain CREATE
+    # FUNCTION, so install_extension fails for a second version (1.1.0+ use
+    # CREATE OR REPLACE). So this file doesn't refresh requires: on pg_tle
     # older than 1.4.0 a new default version that changes requires is an error
     # until the extension is dropped and unregistered.
     local default_clause="" install_args="" schema_check=false
