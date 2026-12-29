@@ -636,6 +636,13 @@ check-pgtle:
 run-pgtle: pgtle
 	@$(PGXNTOOL_DIR)/pgtle.sh --run
 
+# Remove every extension's pg_tle registration. Errors for an extension that
+# is currently created (DROP EXTENSION first); requires pg_tle 1.4.0+.
+# Assumes PG* environment variables are configured
+.PHONY: unregister-pgtle
+unregister-pgtle:
+	@$(foreach ext,$(_PGXNTOOL_EXTENSIONS),$(PGXNTOOL_DIR)/pgtle.sh --unregister $(ext) &&) true
+
 # Print generated pg_tle registration SQL to stdout, for consumers building
 # a combined multi-extension install file, e.g.:
 #   $(MAKE) --no-print-directory -C ../deps/cat_tools print-pgtle >> pgtle-all.sql

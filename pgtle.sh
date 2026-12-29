@@ -9,6 +9,7 @@
 #   pgtle.sh --get-dir VERSION
 #   pgtle.sh --get-version
 #   pgtle.sh --run
+#   pgtle.sh --unregister EXTENSION
 #
 # DESCRIPTION
 #   Generates pg_tle (Trusted Language Extensions) registration SQL from
@@ -49,6 +50,13 @@
 #       - Determines the appropriate directory using --get-dir logic
 #       - Executes all SQL files in that directory via psql
 #       - Assumes PG* environment variables are configured for psql
+#
+#   --unregister EXTENSION
+#       Removes EXTENSION's pg_tle registration (pgtle.uninstall_extension).
+#       Does nothing if it isn't registered. Errors if the extension is
+#       currently created (run DROP EXTENSION first) or if pg_tle is older
+#       than 1.4.0, which has no uninstall support.
+#       Assumes PG* environment variables are configured for psql
 #
 # VERSION NOTATION
 #   X.Y.Z+       Works on pg_tle >= X.Y.Z
@@ -368,6 +376,49 @@ run_pgtle_sql() {
     echo "pg_tle registration complete" >&2
 }
 
+# Remove one extension's pg_tle registration
+unregister_pgtle_extension() {
+    local ext="$1"
+    [ -n "$ext" ] || die 1 "Extension name required for --unregister"
+
+    local pgtle_version
+    pgtle_version=$(get_pgtle_version)
+    if [ -z "$pgtle_version" ]; then
+        die 1 "pg_tle extension is not installed
+       Run 'CREATE EXTENSION pg_tle;' first, or use 'make check-pgtle' to verify"
+    fi
+
+    local pgtle_dir
+    pgtle_dir=$(get_version_dir "$pgtle_version")
+    if [ "$pgtle_dir" = "pg_tle/1.0.0-1.4.0" ]; then
+        die 1 "pg_tle $pgtle_version cannot unregister extensions (uninstall_extension requires 1.4.0+)"
+    fi
+
+    local state
+    state=$(psql --no-psqlrc --tuples-only --no-align -v ON_ERROR_STOP=1 -v ext="$ext" <<'SQL' | tr -d '[:space:]'
+SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM pg_extension WHERE extname = :'ext') THEN 'created'
+  WHEN EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = :'ext') THEN 'registered'
+  ELSE 'absent'
+END;
+SQL
+    ) || exit 1
+
+    case "$state" in
+        created)
+            die 1 "extension \"$ext\" is currently created; run DROP EXTENSION \"$ext\" before unregistering" ;;
+        absent)
+            echo "pg_tle: $ext is not registered" >&2 ;;
+        registered)
+            psql --no-psqlrc -v ON_ERROR_STOP=1 -v ext="$ext" >/dev/null <<'SQL' || exit 1
+SELECT pgtle.uninstall_extension(:'ext');
+SQL
+            echo "pg_tle: unregistered $ext" >&2 ;;
+        *)
+            die 1 "unexpected state '$state' checking registration of $ext" ;;
+    esac
+}
+
 # Main logic
 main() {
     # Handle --get-dir, --get-version, --test-function, and --run options first (early exit, before other validation)
@@ -402,6 +453,9 @@ main() {
             exit $?
         elif [ "${args[$i]}" = "--run" ]; then
             run_pgtle_sql
+            exit 0
+        elif [ "${args[$i]}" = "--unregister" ]; then
+            unregister_pgtle_extension "${args[$((i+1))]:-}"
             exit 0
         fi
         i=$((i+1))
