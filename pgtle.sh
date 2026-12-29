@@ -843,7 +843,7 @@ BEGIN
   -- Not available_extension_versions(): it also lists upgrade-path-only versions, which have no script function.
   v_script_registered := to_regprocedure(format('pgtle.%I()', v_script)) IS NOT NULL;
 
-  v_reregister := (v_version = ANY(c_reregister_versions) OR v_update_from = ANY(c_reregister_versions))
+  v_reregister := coalesce(v_version = ANY(c_reregister_versions) OR v_update_from = ANY(c_reregister_versions), false)
     AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = c_ext)
   ;
 
