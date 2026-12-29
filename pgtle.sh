@@ -699,6 +699,8 @@ wrap_sql_content() {
 build_reregister_array() {
     local list="${PGXNTOOL_PGTLE_REREGISTER_VERSIONS-stable}" entry
     local entries=()
+    # Bracket ranges follow locale collation; LC_ALL=C keeps the check ASCII-only.
+    local LC_ALL=C
     set -f
     for entry in $list; do
         if [[ ! "$entry" =~ ^[A-Za-z0-9._+-]+$ ]]; then
