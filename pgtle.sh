@@ -767,17 +767,17 @@ generate_register_function() {
         default_clause="
         OR v_version = c_default_version"
     fi
-    # On 1.0.0-1.4.0 this file does not refresh requires: 1.0.0-1.0.4 can't call
-    # install_extension for a second version. So a changed requires is an error,
-    # caught before the default version registers, not only once its script is.
-    local check_condition="v_script_registered"
     local schema_select="" schema_into="" schema_decls=""
+    local check_condition="v_script_registered"
+    # On 1.0.0-1.4.0 a changed requires is an error even before the default
+    # version's script is registered: 1.0.0-1.0.4 can't call install_extension
+    # for a second version, so requires can't be refreshed there.
     if [ "$capability" = "no_uninstall_no_schema" ]; then
         check_condition="(v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
     fi
-    local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
         schema_check=true
+        local schema_sql="NULL"
         schema_select=", v.schema"
         schema_into=", v_reg_schema"
         install_args=", c_schema"
