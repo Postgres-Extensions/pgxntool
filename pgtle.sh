@@ -62,8 +62,7 @@
 #   --unregister EXTENSION
 #       Removes EXTENSION's pg_tle registration (pgtle.uninstall_extension).
 #       Does nothing if it isn't registered. Errors if the extension is
-#       currently created (run DROP EXTENSION first) or if pg_tle is older
-#       than 1.4.0, which has no uninstall support.
+#       currently created (run DROP EXTENSION first).
 #       Assumes PG* environment variables are configured for psql
 #
 # VERSION NOTATION
@@ -395,12 +394,6 @@ unregister_pgtle_extension() {
     if [ -z "$pgtle_version" ]; then
         die 1 "pg_tle extension is not installed
        Run 'CREATE EXTENSION pg_tle;' first, or use 'make check-pgtle' to verify"
-    fi
-
-    local pgtle_dir
-    pgtle_dir=$(get_version_dir "$pgtle_version")
-    if [ "$pgtle_dir" = "pg_tle/1.0.0-1.4.0" ]; then
-        die 1 "pg_tle $pgtle_version cannot unregister extensions (uninstall_extension requires 1.4.0+)"
     fi
 
     local state
