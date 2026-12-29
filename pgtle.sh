@@ -427,6 +427,7 @@ main() {
     parse_args "$@"
     
     validate_environment
+    build_reregister_array
     parse_control_file
     discover_sql_files
 
@@ -797,7 +798,6 @@ generate_register_function() {
         OR v_version = c_default_version"
     fi
     local schema_select="" schema_into="" schema_decls=""
-    build_reregister_array
     local check_condition="v_script_registered AND NOT v_reregister"
     # On 1.0.0-1.4.0 a changed requires is an error even before the default
     # version's script is registered: 1.0.0-1.0.4 can't call install_extension
