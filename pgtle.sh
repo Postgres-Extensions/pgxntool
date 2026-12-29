@@ -126,6 +126,9 @@ source "$PGXNTOOL_DIR/lib.sh"
 
 # Constants
 PGTLE_DELIMITER='$_pgtle_wrap_delimiter_$'
+# Quotes the DO block that guards each registration call. The wrapped SQL sits
+# inside that block, so user SQL must not contain this either.
+PGTLE_DO_DELIMITER='$_pgtle_do_delimiter_$'
 PGTLE_VERSIONS=("1.0.0-1.4.0" "1.4.0-1.5.0" "1.5.0+")
 
 # Supported pg_tle version ranges and their capabilities
@@ -639,13 +642,16 @@ extract_version_from_filename() {
 validate_delimiter() {
     local sql_file="$1"
 
-    if grep -qF "$PGTLE_DELIMITER" "$sql_file"; then
+    local delim
+    for delim in "$PGTLE_DELIMITER" "$PGTLE_DO_DELIMITER"; do
+      if grep -qF "$delim" "$sql_file"; then
         die 1 "SQL file contains reserved pg_tle delimiter: $sql_file
-       Found: $PGTLE_DELIMITER
+       Found: $delim
        This delimiter is used internally by pgtle.sh to wrap SQL content.
        You must modify your SQL to not contain this string. If this poses a
        serious problem, please open an issue at https://github.com/Postgres-Extensions/pgxntool/issues"
-    fi
+      fi
+    done
 }
 
 wrap_sql_content() {
@@ -722,6 +728,23 @@ generate_header() {
 EOF
 }
 
+# Emit the opening/closing of a DO block that runs one registration call only
+# when the given SQL condition holds. Registration is skipped, not redone, for
+# anything already registered: pg_tle can't unregister an extension that has
+# been CREATEd.
+emit_guard_open() {
+    local condition="$1"
+    echo "DO ${PGTLE_DO_DELIMITER}"
+    echo "BEGIN"
+    echo "  IF ${condition} THEN"
+}
+emit_guard_close() {
+    echo "  END IF;"
+    echo "END"
+    echo "${PGTLE_DO_DELIMITER};"
+    echo
+}
+
 generate_install_extension() {
     local sql_file="$1"
     local capability="$2"
@@ -730,8 +753,9 @@ generate_install_extension() {
     extract_version_from_filename "$sql_file"
     local version="$FROM_VERSION"
 
-    echo "-- Install version $version"
-    echo "SELECT pgtle.install_extension("
+    echo "-- Install version $version (skipped if the extension is already registered)"
+    emit_guard_open "NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = '${EXTENSION}')"
+    echo "PERFORM pgtle.install_extension("
     echo "  '${EXTENSION}',"
     echo "  '${version}',"
     echo "  '${COMMENT}',"
@@ -755,7 +779,7 @@ generate_install_extension() {
     fi
 
     echo ");"
-    echo
+    emit_guard_close
 }
 
 generate_install_extension_version_sql() {
@@ -764,13 +788,14 @@ generate_install_extension_version_sql() {
     extract_version_from_filename "$sql_file"
     local version="$FROM_VERSION"
 
-    echo "-- Install version $version"
-    echo "SELECT pgtle.install_extension_version_sql("
+    echo "-- Install version $version (skipped if already registered)"
+    emit_guard_open "NOT EXISTS (SELECT 1 FROM pgtle.available_extension_versions() WHERE name = '${EXTENSION}' AND version = '${version}')"
+    echo "PERFORM pgtle.install_extension_version_sql("
     echo "  '${EXTENSION}',"
     echo "  '${version}',"
     wrap_sql_content "$sql_file"
     echo ");"
-    echo
+    emit_guard_close
 }
 
 generate_install_update_path() {
@@ -780,14 +805,15 @@ generate_install_update_path() {
     local from_ver="$FROM_VERSION"
     local to_ver="$TO_VERSION"
 
-    echo "-- Upgrade path: $from_ver -> $to_ver"
-    echo "SELECT pgtle.install_update_path("
+    echo "-- Upgrade path: $from_ver -> $to_ver (skipped if already registered)"
+    emit_guard_open "NOT EXISTS (SELECT 1 FROM pgtle.extension_update_paths('${EXTENSION}') WHERE source = '${from_ver}' AND target = '${to_ver}' AND path = '${from_ver}--${to_ver}')"
+    echo "PERFORM pgtle.install_update_path("
     echo "  '${EXTENSION}',"
     echo "  '${from_ver}',"
     echo "  '${to_ver}',"
     wrap_sql_content "$upgrade_file"
     echo ");"
-    echo
+    emit_guard_close
 }
 
 generate_pgtle_sql() {
@@ -827,26 +853,6 @@ generate_pgtle_sql() {
 BEGIN;
 
 EOF
-
-        # Only include uninstall block for pg_tle 1.4.0+ (versions with uninstall support)
-        if [ "$capability" != "no_uninstall_no_schema" ]; then
-            cat <<EOF
-/*
- * Uninstall extension if it exists (idempotent registration)
- * Silently ignore if extension not found
- */
-DO \$\$
-BEGIN
-    PERFORM pgtle.uninstall_extension('${EXTENSION}');
-EXCEPTION
-    WHEN no_data_found THEN
-        -- Extension not registered yet (pg_tle raises P0002, not 42704)
-        NULL;
-END
-\$\$;
-
-EOF
-        fi
 
         # Install base version (first version file)
         if array_not_empty "${#VERSION_FILES[@]}"; then
