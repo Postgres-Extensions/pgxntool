@@ -762,25 +762,18 @@ generate_register_function() {
         requires_sql="ARRAY[${REQUIRES_ARRAY}]"
     fi
 
-    # In 1.0.0-1.4.0 the default version goes through
-    # install_extension_version_sql like any other version once the extension
-    # exists: pg_tle 1.0.0-1.0.4 create the control function with plain CREATE
-    # FUNCTION, so install_extension fails for a second version (1.1.0+ use
-    # CREATE OR REPLACE). So this file doesn't refresh requires: on pg_tle
-    # older than 1.4.0 a new default version that changes requires is an error
-    # until the extension is dropped and unregistered.
     local default_clause="" install_args="" schema_check=false
     if [ "$capability" != "no_uninstall_no_schema" ]; then
         default_clause="
         OR v_version = c_default_version"
     fi
-    # pg_tle 1.0.0-1.4.0 can't refresh the default version's requires through
-    # install_extension, so a changed requires has to be caught before the
-    # default version registers, not only once its script is registered.
+    # On 1.0.0-1.4.0 this file does not refresh requires: 1.0.0-1.0.4 can't call
+    # install_extension for a second version. So a changed requires is an error,
+    # caught before the default version registers, not only once its script is.
     local check_condition="v_script_registered"
-    local schema_select="" schema_into=""
+    local schema_select="" schema_into="" schema_decls=""
     if [ "$capability" = "no_uninstall_no_schema" ]; then
-        check_condition="v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)"
+        check_condition="(v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
     fi
     local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
@@ -789,6 +782,9 @@ generate_register_function() {
         schema_into=", v_reg_schema"
         install_args=", c_schema"
         [ -n "$SCHEMA" ] && schema_sql="'${SCHEMA}'"
+        schema_decls="
+  c_schema CONSTANT text := ${schema_sql};
+  v_reg_schema text;"
     fi
 
     cat <<SQLEOF
@@ -800,12 +796,10 @@ DECLARE
   c_default_version CONSTANT text := '${DEFAULT_VERSION}';
   c_comment CONSTANT text := '${COMMENT}';
   c_requires CONSTANT text[] := ${requires_sql};
-  c_schema CONSTANT text := ${schema_sql};
   v_script text;
   v_registered text;
   v_script_registered boolean;
-  a_reg_requires text[];
-  v_reg_schema text;
+  a_reg_requires text[];${schema_decls}
   v_hint text := format('DROP EXTENSION IF EXISTS %I; SELECT pgtle.uninstall_extension(%L);', c_ext, c_ext);
 BEGIN
   v_script := CASE WHEN v_update_from IS NULL
@@ -814,8 +808,7 @@ BEGIN
     END
   ;
 
-  -- Not pgtle.available_extension_versions(): that also lists versions reachable
-  -- only through an upgrade path, which have no script function to read.
+  -- Not available_extension_versions(): it also lists upgrade-path-only versions, which have no script function.
   v_script_registered := to_regprocedure(format('pgtle.%I()', v_script)) IS NOT NULL;
 
   IF v_script_registered
@@ -830,7 +823,7 @@ BEGIN
   END IF;
 
   IF v_update_from IS NULL AND v_version = c_default_version
-     AND (${check_condition})
+     AND ${check_condition}
   THEN
     -- Control data is shared by all of the extension's versions
     SELECT array_remove(v.requires, 'pg_tle')${schema_select} INTO a_reg_requires${schema_into}
