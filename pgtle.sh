@@ -772,53 +772,66 @@ generate_register_function() {
     local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
         schema_check=true
-        install_args=", schema_"
+        install_args=", c_schema"
         [ -n "$SCHEMA" ] && schema_sql="'${SCHEMA}'"
     fi
 
     cat <<SQLEOF
 -- Registers one version or upgrade path unless already registered
-CREATE FUNCTION pg_temp.${REGISTER_FUNCTION}(p_version text, p_sql text, p_update_from text DEFAULT NULL)
+CREATE FUNCTION pg_temp.${REGISTER_FUNCTION}(v_version text, v_sql text, v_update_from text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
 DECLARE
-  ext CONSTANT text := '${EXTENSION}';
-  default_version CONSTANT text := '${DEFAULT_VERSION}';
-  comment_ CONSTANT text := '${COMMENT}';
-  requires_ CONSTANT text[] := ${requires_sql};
-  schema_ CONSTANT text := ${schema_sql};
-  script text;
-  registered text;
-  reg_requires text[];
-  reg_schema text;
-  hint text := format('DROP EXTENSION IF EXISTS %I; SELECT pgtle.uninstall_extension(%L);', ext, ext);
+  c_ext CONSTANT text := '${EXTENSION}';
+  c_default_version CONSTANT text := '${DEFAULT_VERSION}';
+  c_comment CONSTANT text := '${COMMENT}';
+  c_requires CONSTANT text[] := ${requires_sql};
+  c_schema CONSTANT text := ${schema_sql};
+  v_script text;
+  v_registered text;
+  a_reg_requires text[];
+  v_reg_schema text;
+  v_hint text := format('DROP EXTENSION IF EXISTS %I; SELECT pgtle.uninstall_extension(%L);', c_ext, c_ext);
 BEGIN
-  script := CASE WHEN p_update_from IS NULL
-    THEN format('%s--%s.sql', ext, p_version)
-    ELSE format('%s--%s--%s.sql', ext, p_update_from, p_version) END;
+  v_script := CASE WHEN v_update_from IS NULL
+    THEN format('%s--%s.sql', c_ext, v_version)
+    ELSE format('%s--%s--%s.sql', c_ext, v_update_from, v_version)
+    END
+  ;
 
-  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'pgtle' AND p.proname = script) THEN
-    EXECUTE format('SELECT pgtle.%I()', script) INTO registered;
-    IF registered IS DISTINCT FROM p_sql THEN
-      RAISE EXCEPTION '% is already registered with different SQL', script
-        USING HINT = hint || ' Then register again.';
+  IF EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'pgtle' AND p.proname = v_script
+  )
+  THEN
+    EXECUTE format('SELECT pgtle.%I()', v_script) INTO v_registered;
+    IF v_registered IS DISTINCT FROM v_sql
+    THEN
+      RAISE EXCEPTION '% is already registered with different SQL', v_script
+        USING HINT = v_hint || ' Then register again.'
+      ;
     END IF;
 
-    IF p_update_from IS NULL AND p_version = default_version THEN
-      SELECT array_remove(v.requires, 'pg_tle'), v.schema INTO reg_requires, reg_schema
-        FROM pgtle.available_extension_versions() v WHERE v.name = ext AND v.version = p_version;
-      IF coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(reg_requires) r), '{}')
-         IS DISTINCT FROM coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(array_remove(requires_, 'pg_tle')) r), '{}') THEN
+    IF v_update_from IS NULL AND v_version = c_default_version
+    THEN
+      SELECT array_remove(v.requires, 'pg_tle'), v.schema INTO a_reg_requires, v_reg_schema
+        FROM pgtle.available_extension_versions() v WHERE v.name = c_ext AND v.version = v_version
+      ;
+      IF coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(a_reg_requires) r), '{}')
+         IS DISTINCT FROM coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(array_remove(c_requires, 'pg_tle')) r), '{}')
+      THEN
         RAISE EXCEPTION '% is registered with requires %, but the control file now has %',
-          ext, coalesce(reg_requires, '{}'), coalesce(requires_, '{}')
-          USING HINT = hint || ' Then register again.';
+          c_ext, coalesce(a_reg_requires, '{}'), coalesce(c_requires, '{}')
+          USING HINT = v_hint || ' Then register again.'
+        ;
       END IF;
 SQLEOF
     if [ "$schema_check" = true ]; then
         cat <<SQLEOF
-      IF reg_schema IS DISTINCT FROM schema_ THEN
-        RAISE EXCEPTION '% is registered with schema %, but the control file now has %', ext, reg_schema, schema_
-          USING HINT = hint || ' Then register again.';
+      IF v_reg_schema IS DISTINCT FROM c_schema
+      THEN
+        RAISE EXCEPTION '% is registered with schema %, but the control file now has %', c_ext, v_reg_schema, c_schema
+          USING HINT = v_hint || ' Then register again.'
+        ;
       END IF;
 SQLEOF
     fi
@@ -827,16 +840,19 @@ SQLEOF
     RETURN;
   END IF;
 
-  IF p_update_from IS NOT NULL THEN
-    PERFORM pgtle.install_update_path(ext, p_update_from, p_version, p_sql);
-  ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = ext)
-        OR (p_version = default_version AND ${refresh_default}) THEN
-    PERFORM pgtle.install_extension(ext, p_version, comment_, p_sql, requires_${install_args});
+  IF v_update_from IS NOT NULL
+  THEN
+    PERFORM pgtle.install_update_path(c_ext, v_update_from, v_version, v_sql);
+  ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)
+        OR (v_version = c_default_version AND ${refresh_default})
+  THEN
+    PERFORM pgtle.install_extension(c_ext, v_version, c_comment, v_sql, c_requires${install_args});
   ELSE
-    PERFORM pgtle.install_extension_version_sql(ext, p_version, p_sql);
+    PERFORM pgtle.install_extension_version_sql(c_ext, v_version, v_sql);
   END IF;
 END
-\$pgxntool_pgtle_body\$;
+\$pgxntool_pgtle_body\$
+;
 
 SQLEOF
 }
@@ -850,7 +866,8 @@ generate_register_version() {
     echo "SELECT pg_temp.${REGISTER_FUNCTION}("
     echo "  '${FROM_VERSION}',"
     wrap_sql_content "$sql_file"
-    echo ");"
+    echo ")"
+    echo ";"
     echo
 }
 
@@ -864,7 +881,8 @@ generate_register_update_path() {
     echo "  '${TO_VERSION}',"
     wrap_sql_content "$upgrade_file"
     echo "  , '${FROM_VERSION}'"
-    echo ");"
+    echo ")"
+    echo ";"
     echo
 }
 
