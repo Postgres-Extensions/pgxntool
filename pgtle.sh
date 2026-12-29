@@ -766,14 +766,27 @@ generate_register_function() {
     # install_extension_version_sql like any other version once the extension
     # exists, because install_extension raises "already installed" there on
     # at least 1.0.0-1.0.4.
+    # That also means a changed requires can't be applied there: on pg_tle
+    # older than 1.4.0 a new default version that changes requires is an error
+    # until the extension is dropped and unregistered.
     local default_clause="" install_args="" schema_check=false
     if [ "$capability" != "no_uninstall_no_schema" ]; then
         default_clause="
         OR v_version = c_default_version"
     fi
+    # pg_tle 1.0.0-1.4.0 can't refresh the default version's requires through
+    # install_extension, so a changed requires has to be caught before the
+    # default version registers, not only once its script is registered.
+    local check_condition="v_script_registered"
+    local schema_select="" schema_into=""
+    if [ "$capability" = "no_uninstall_no_schema" ]; then
+        check_condition="v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)"
+    fi
     local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
         schema_check=true
+        schema_select=", v.schema"
+        schema_into=", v_reg_schema"
         install_args=", c_schema"
         [ -n "$SCHEMA" ] && schema_sql="'${SCHEMA}'"
     fi
@@ -790,6 +803,7 @@ DECLARE
   c_schema CONSTANT text := ${schema_sql};
   v_script text;
   v_registered text;
+  v_script_registered boolean;
   a_reg_requires text[];
   v_reg_schema text;
   v_hint text := format('DROP EXTENSION IF EXISTS %I; SELECT pgtle.uninstall_extension(%L);', c_ext, c_ext);
@@ -800,10 +814,11 @@ BEGIN
     END
   ;
 
-  IF EXISTS (
-    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'pgtle' AND p.proname = v_script
-  )
+  -- Not pgtle.available_extension_versions(): that also lists versions reachable
+  -- only through an upgrade path, which have no script function to read.
+  v_script_registered := to_regprocedure(format('pgtle.%I()', v_script)) IS NOT NULL;
+
+  IF v_script_registered
   THEN
     EXECUTE format('SELECT pgtle.%I()', v_script) INTO v_registered;
     IF v_registered IS DISTINCT FROM v_sql
@@ -812,33 +827,40 @@ BEGIN
         USING HINT = v_hint || ' Then register again.'
       ;
     END IF;
+  END IF;
 
-    IF v_update_from IS NULL AND v_version = c_default_version
+  IF v_update_from IS NULL AND v_version = c_default_version
+     AND (${check_condition})
+  THEN
+    -- Control data is shared by all of the extension's versions
+    SELECT array_remove(v.requires, 'pg_tle')${schema_select} INTO a_reg_requires${schema_into}
+      FROM pgtle.available_extension_versions() v WHERE v.name = c_ext
+      LIMIT 1
+    ;
+    IF coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(a_reg_requires) r), '{}')
+       IS DISTINCT FROM coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(array_remove(c_requires, 'pg_tle')) r), '{}')
     THEN
-      SELECT array_remove(v.requires, 'pg_tle'), v.schema INTO a_reg_requires, v_reg_schema
-        FROM pgtle.available_extension_versions() v WHERE v.name = c_ext AND v.version = v_version
+      RAISE EXCEPTION '% is registered with requires %, but the control file now has %',
+        c_ext, coalesce(a_reg_requires, '{}'), coalesce(c_requires, '{}')
+        USING HINT = v_hint || ' Then register again.'
       ;
-      IF coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(a_reg_requires) r), '{}')
-         IS DISTINCT FROM coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(array_remove(c_requires, 'pg_tle')) r), '{}')
-      THEN
-        RAISE EXCEPTION '% is registered with requires %, but the control file now has %',
-          c_ext, coalesce(a_reg_requires, '{}'), coalesce(c_requires, '{}')
-          USING HINT = v_hint || ' Then register again.'
-        ;
-      END IF;
+    END IF;
 SQLEOF
     if [ "$schema_check" = true ]; then
         cat <<SQLEOF
-      IF v_reg_schema IS DISTINCT FROM c_schema
-      THEN
-        RAISE EXCEPTION '% is registered with schema %, but the control file now has %', c_ext, v_reg_schema, c_schema
-          USING HINT = v_hint || ' Then register again.'
-        ;
-      END IF;
+    IF v_reg_schema IS DISTINCT FROM c_schema
+    THEN
+      RAISE EXCEPTION '% is registered with schema %, but the control file now has %', c_ext, v_reg_schema, c_schema
+        USING HINT = v_hint || ' Then register again.'
+      ;
+    END IF;
 SQLEOF
     fi
     cat <<SQLEOF
-    END IF;
+  END IF;
+
+  IF v_script_registered
+  THEN
     RETURN;
   END IF;
 
