@@ -5,10 +5,11 @@
 # Part of pgxntool: https://github.com/Postgres-Extensions/pgxntool
 #
 # SYNOPSIS
-#   pgtle.sh --extension EXTNAME [--pgtle-version VERSION]
+#   pgtle.sh --extension EXTNAME [--pgtle-version VERSION] [--register-function NAME]
 #   pgtle.sh --get-dir VERSION
 #   pgtle.sh --get-version
 #   pgtle.sh --run
+#   pgtle.sh --unregister EXTENSION
 #
 # DESCRIPTION
 #   Generates pg_tle (Trusted Language Extensions) registration SQL from
@@ -32,6 +33,14 @@
 #       the range it falls in.
 #       Default: Generate all supported versions
 #
+#   --register-function NAME
+#       Name of the pg_temp function the generated SQL registers through
+#       (optional; the schema is always pg_temp). The generated SQL creates
+#       it, calls it once per version and upgrade file, and drops it before
+#       COMMIT, so it must not clash with an existing pg_temp function.
+#       Must match ^[a-z_][a-z0-9_]*$ and be at most 63 characters.
+#       Default: pgxntool_pgtle_register_extension_script
+#
 #   --get-dir VERSION
 #       Returns the directory path for the given pg_tle version.
 #       Format: VERSION is a version string like "1.5.2"
@@ -49,6 +58,12 @@
 #       - Determines the appropriate directory using --get-dir logic
 #       - Executes all SQL files in that directory via psql
 #       - Assumes PG* environment variables are configured for psql
+#
+#   --unregister EXTENSION
+#       Removes EXTENSION's pg_tle registration (pgtle.uninstall_extension).
+#       Does nothing if it isn't registered. Errors if the extension is
+#       currently created (run DROP EXTENSION first).
+#       Assumes PG* environment variables are configured for psql
 #
 # VERSION NOTATION
 #   X.Y.Z+       Works on pg_tle >= X.Y.Z
@@ -126,6 +141,10 @@ source "$PGXNTOOL_DIR/lib.sh"
 
 # Constants
 PGTLE_DELIMITER='$_pgtle_wrap_delimiter_$'
+# Default name of the pg_temp function the generated SQL registers through;
+# --register-function overrides it.
+DEFAULT_REGISTER_FUNCTION='pgxntool_pgtle_register_extension_script'
+REGISTER_FUNCTION="$DEFAULT_REGISTER_FUNCTION"
 PGTLE_VERSIONS=("1.0.0-1.4.0" "1.4.0-1.5.0" "1.5.0+")
 
 # Supported pg_tle version ranges and their capabilities
@@ -365,6 +384,43 @@ run_pgtle_sql() {
     echo "pg_tle registration complete" >&2
 }
 
+# Remove one extension's pg_tle registration
+unregister_pgtle_extension() {
+    local ext="$1"
+    [ -n "$ext" ] || die 1 "Extension name required for --unregister"
+
+    local pgtle_version
+    pgtle_version=$(get_pgtle_version)
+    if [ -z "$pgtle_version" ]; then
+        die 1 "pg_tle extension is not installed
+       Run 'CREATE EXTENSION pg_tle;' first, or use 'make check-pgtle' to verify"
+    fi
+
+    local state
+    state=$(psql --no-psqlrc --tuples-only --no-align -v ON_ERROR_STOP=1 -v ext="$ext" <<'SQL' | tr -d '[:space:]'
+SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM pg_extension WHERE extname = :'ext') THEN 'created'
+  WHEN EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = :'ext') THEN 'registered'
+  ELSE 'absent'
+END;
+SQL
+    ) || exit 1
+
+    case "$state" in
+        created)
+            die 1 "extension \"$ext\" is currently created; run DROP EXTENSION \"$ext\" before unregistering" ;;
+        absent)
+            echo "pg_tle: $ext is not registered" >&2 ;;
+        registered)
+            psql --no-psqlrc -v ON_ERROR_STOP=1 -v ext="$ext" >/dev/null <<'SQL' || exit 1
+SELECT pgtle.uninstall_extension(:'ext');
+SQL
+            echo "pg_tle: unregistered $ext" >&2 ;;
+        *)
+            die 1 "unexpected state '$state' checking registration of $ext" ;;
+    esac
+}
+
 # Main logic
 main() {
     # Handle --get-dir, --get-version, --test-function, and --run options first (early exit, before other validation)
@@ -400,6 +456,9 @@ main() {
         elif [ "${args[$i]}" = "--run" ]; then
             run_pgtle_sql
             exit 0
+        elif [ "${args[$i]}" = "--unregister" ]; then
+            unregister_pgtle_extension "${args[$((i+1))]:-}"
+            exit 0
         fi
         i=$((i+1))
     done
@@ -422,11 +481,25 @@ main() {
     fi
 }
 
+validate_register_function() {
+    local name="$1"
+    if [[ ! "$name" =~ ^[a-z_][a-z0-9_]*$ ]] || [ "${#name}" -gt 63 ]; then
+        die 1 "Invalid --register-function name: $name
+       Must match ^[a-z_][a-z0-9_]*\$ and be at most 63 characters"
+    fi
+}
+
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
             --extension)
                 EXTENSION="$2"
+                shift 2
+                ;;
+            --register-function)
+                [ $# -ge 2 ] && [ -n "$2" ] || die 1 "--register-function requires a value"
+                validate_register_function "$2"
+                REGISTER_FUNCTION="$2"
                 shift 2
                 ;;
             --pgtle-version)
@@ -722,70 +795,122 @@ generate_header() {
 EOF
 }
 
-generate_install_extension() {
-    local sql_file="$1"
-    local capability="$2"
-
-    # Extract version from filename (must be versioned file: sql/{ext}--{version}.sql)
-    extract_version_from_filename "$sql_file"
-    local version="$FROM_VERSION"
-
-    echo "-- Install version $version"
-    echo "SELECT pgtle.install_extension("
-    echo "  '${EXTENSION}',"
-    echo "  '${version}',"
-    echo "  '${COMMENT}',"
-    wrap_sql_content "$sql_file"
-
-    # Build requires array
+# Emit pg_temp.${REGISTER_FUNCTION}(), which every registration call below goes
+# through. It registers a version (or upgrade path) only when its script isn't
+# registered yet, and raises if the script is registered with different SQL.
+# Nothing is ever uninstalled: pg_tle can't unregister an extension that has
+# been CREATEd. This extension's details are baked into the body so each call
+# stays short. $1 is the pg_tle capability.
+generate_register_function() {
+    local capability="$1"
+    local requires_sql="NULL::text[]"
     if [ -n "$REQUIRES" ]; then
         build_requires_array
-        echo "  , ARRAY[${REQUIRES_ARRAY}]"
-    else
-        echo "  , NULL"
+        requires_sql="ARRAY[${REQUIRES_ARRAY}]"
     fi
 
-    # Add schema parameter only for capability version 1.5.0+
+    # pg_tle 1.0.0-1.4.0 can't re-register the default version with
+    # install_extension (1.0.0-1.0.4 raise "already installed" on a second
+    # call), so there it is registered like any other non-base version.
+    local refresh_default=true install_args="" schema_check=false
+    if [ "$capability" = "no_uninstall_no_schema" ]; then
+        refresh_default=false
+    fi
+    local schema_sql="NULL"
     if [ "$capability" = "has_uninstall_has_schema" ]; then
-        if [ -n "$SCHEMA" ]; then
-            echo "  , '${SCHEMA}'  -- schema parameter (pg_tle 1.5.0+)"
-        else
-            echo "  , NULL  -- schema parameter (pg_tle 1.5.0+)"
-        fi
+        schema_check=true
+        install_args=", schema_"
+        [ -n "$SCHEMA" ] && schema_sql="'${SCHEMA}'"
     fi
 
-    echo ");"
-    echo
+    cat <<SQLEOF
+-- Registers one version or upgrade path unless already registered
+CREATE FUNCTION pg_temp.${REGISTER_FUNCTION}(p_version text, p_sql text, p_update_from text DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
+DECLARE
+  ext CONSTANT text := '${EXTENSION}';
+  default_version CONSTANT text := '${DEFAULT_VERSION}';
+  comment_ CONSTANT text := '${COMMENT}';
+  requires_ CONSTANT text[] := ${requires_sql};
+  schema_ CONSTANT text := ${schema_sql};
+  script text;
+  registered text;
+  reg_requires text[];
+  reg_schema text;
+  hint text := format('DROP EXTENSION IF EXISTS %I; SELECT pgtle.uninstall_extension(%L);', ext, ext);
+BEGIN
+  script := CASE WHEN p_update_from IS NULL
+    THEN format('%s--%s.sql', ext, p_version)
+    ELSE format('%s--%s--%s.sql', ext, p_update_from, p_version) END;
+
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname = 'pgtle' AND p.proname = script) THEN
+    EXECUTE format('SELECT pgtle.%I()', script) INTO registered;
+    IF registered IS DISTINCT FROM p_sql THEN
+      RAISE EXCEPTION '% is already registered with different SQL', script
+        USING HINT = hint || ' Then register again.';
+    END IF;
+
+    IF p_update_from IS NULL AND p_version = default_version THEN
+      SELECT array_remove(v.requires, 'pg_tle'), v.schema INTO reg_requires, reg_schema
+        FROM pgtle.available_extension_versions() v WHERE v.name = ext AND v.version = p_version;
+      IF coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(reg_requires) r), '{}')
+         IS DISTINCT FROM coalesce((SELECT array_agg(r ORDER BY r) FROM unnest(array_remove(requires_, 'pg_tle')) r), '{}') THEN
+        RAISE EXCEPTION '% is registered with requires %, but the control file now has %',
+          ext, coalesce(reg_requires, '{}'), coalesce(requires_, '{}')
+          USING HINT = hint || ' Then register again.';
+      END IF;
+SQLEOF
+    if [ "$schema_check" = true ]; then
+        cat <<SQLEOF
+      IF reg_schema IS DISTINCT FROM schema_ THEN
+        RAISE EXCEPTION '% is registered with schema %, but the control file now has %', ext, reg_schema, schema_
+          USING HINT = hint || ' Then register again.';
+      END IF;
+SQLEOF
+    fi
+    cat <<SQLEOF
+    END IF;
+    RETURN;
+  END IF;
+
+  IF p_update_from IS NOT NULL THEN
+    PERFORM pgtle.install_update_path(ext, p_update_from, p_version, p_sql);
+  ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = ext)
+        OR (p_version = default_version AND ${refresh_default}) THEN
+    PERFORM pgtle.install_extension(ext, p_version, comment_, p_sql, requires_${install_args});
+  ELSE
+    PERFORM pgtle.install_extension_version_sql(ext, p_version, p_sql);
+  END IF;
+END
+\$pgxntool_pgtle_body\$;
+
+SQLEOF
 }
 
-generate_install_extension_version_sql() {
+generate_register_version() {
     local sql_file="$1"
 
     extract_version_from_filename "$sql_file"
-    local version="$FROM_VERSION"
 
-    echo "-- Install version $version"
-    echo "SELECT pgtle.install_extension_version_sql("
-    echo "  '${EXTENSION}',"
-    echo "  '${version}',"
+    echo "-- Register version $FROM_VERSION"
+    echo "SELECT pg_temp.${REGISTER_FUNCTION}("
+    echo "  '${FROM_VERSION}',"
     wrap_sql_content "$sql_file"
     echo ");"
     echo
 }
 
-generate_install_update_path() {
+generate_register_update_path() {
     local upgrade_file="$1"
 
     extract_version_from_filename "$upgrade_file"
-    local from_ver="$FROM_VERSION"
-    local to_ver="$TO_VERSION"
 
-    echo "-- Upgrade path: $from_ver -> $to_ver"
-    echo "SELECT pgtle.install_update_path("
-    echo "  '${EXTENSION}',"
-    echo "  '${from_ver}',"
-    echo "  '${to_ver}',"
+    echo "-- Register upgrade path: $FROM_VERSION -> $TO_VERSION"
+    echo "SELECT pg_temp.${REGISTER_FUNCTION}("
+    echo "  '${TO_VERSION}',"
     wrap_sql_content "$upgrade_file"
+    echo "  , '${FROM_VERSION}'"
     echo ");"
     echo
 }
@@ -828,35 +953,12 @@ BEGIN;
 
 EOF
 
-        # Only include uninstall block for pg_tle 1.4.0+ (versions with uninstall support)
-        if [ "$capability" != "no_uninstall_no_schema" ]; then
-            cat <<EOF
-/*
- * Uninstall extension if it exists (idempotent registration)
- * Silently ignore if extension not found
- */
-DO \$\$
-BEGIN
-    PERFORM pgtle.uninstall_extension('${EXTENSION}');
-EXCEPTION
-    WHEN no_data_found THEN
-        -- Extension not registered yet (pg_tle raises P0002, not 42704)
-        NULL;
-END
-\$\$;
+        generate_register_function "$capability"
 
-EOF
-        fi
-
-        # Install base version (first version file)
+        # Register every version (base version first)
         if array_not_empty "${#VERSION_FILES[@]}"; then
-            generate_install_extension "${VERSION_FILES[0]}" "$capability"
-        fi
-
-        # Install additional versions (remaining version files)
-        if [ ${#VERSION_FILES[@]} -gt 1 ]; then
-            for version_file in "${VERSION_FILES[@]:1}"; do
-                generate_install_extension_version_sql "$version_file"
+            for version_file in "${VERSION_FILES[@]}"; do
+                generate_register_version "$version_file"
             done
         fi
 
@@ -868,7 +970,7 @@ EOF
             local i=0
             while [ "$i" -lt "$upgrade_count" ]; do
                 debug 50 "generate_pgtle_sql: Processing upgrade file $i: ${UPGRADE_FILES[$i]}"
-                generate_install_update_path "${UPGRADE_FILES[$i]}"
+                generate_register_update_path "${UPGRADE_FILES[$i]}"
                 i=$((i + 1))
             done
         else
@@ -878,6 +980,8 @@ EOF
         cat <<EOF
 -- Set default version
 SELECT pgtle.set_default_version('${EXTENSION}', '${DEFAULT_VERSION}');
+
+DROP FUNCTION pg_temp.${REGISTER_FUNCTION}(text, text, text);
 
 COMMIT;
 EOF
