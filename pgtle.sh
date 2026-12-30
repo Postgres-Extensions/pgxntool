@@ -838,7 +838,8 @@ generate_register_function() {
     fi
 
     cat <<SQLEOF
--- Registers one version or upgrade path; c_reregister_versions and c_force decide what happens when it is already registered
+-- Registers one version or upgrade path.
+-- c_reregister_versions and c_force decide what happens when it is already registered.
 CREATE FUNCTION pg_temp."${REGISTER_FUNCTION}"(version text, sql text, update_from text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
 DECLARE
