@@ -595,7 +595,9 @@ _PGXNTOOL_EXTENSIONS = $(basename $(_PGXNTOOL_CONTROL_FILES))
 
 # Space-separated versions that pgtle.sh's generated SQL re-registers every run
 # unless the extension is created (empty means none). Exported so that the
-# environment, a Makefile and the make command line all reach pgtle.sh.
+# environment, a Makefile and the make command line all reach pgtle.sh. The
+# default is needed here because an exported undefined variable reaches
+# pgtle.sh as empty, and empty means none.
 PGXNTOOL_PGTLE_REREGISTER_VERSIONS ?= stable
 export PGXNTOOL_PGTLE_REREGISTER_VERSIONS
 
