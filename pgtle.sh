@@ -75,9 +75,9 @@
 #     1.0.0-1.4.0  means >= 1.0.0 and < 1.4.0 (excludes 1.4.0)
 #
 # SUPPORTED VERSIONS
-#   1.0.0-1.4.0  pg_tle 1.0.0 through 1.3.x (no schema parameter)
-#   1.4.0-1.5.0  pg_tle 1.4.0 through 1.4.x (no schema parameter)
-#   1.5.0+       pg_tle 1.5.0 and later (schema parameter support)
+#   1.0.0-1.4.0  pg_tle 1.0.0 through 1.3.x (no uninstall function, no schema parameter)
+#   1.4.0-1.5.0  pg_tle 1.4.0 through 1.4.x (has uninstall function, no schema parameter)
+#   1.5.0+       pg_tle 1.5.0 and later (has uninstall function, schema parameter support)
 #
 # EXAMPLES
 #   # Generate all versions (default)
