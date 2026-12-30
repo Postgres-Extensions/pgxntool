@@ -599,6 +599,10 @@ _PGXNTOOL_EXTENSIONS = $(basename $(_PGXNTOOL_CONTROL_FILES))
 PGXNTOOL_PGTLE_REREGISTER_VERSIONS ?= stable
 export PGXNTOOL_PGTLE_REREGISTER_VERSIONS
 
+# Read by pgtle.sh from the environment; deliberately no default here (unset or
+# empty means pgtle.sh's default). Exported so a plain Makefile assignment reaches it.
+export PGXNTOOL_PGTLE_REGISTER_FUNCTION_NAME PGXNTOOL_PGTLE_FORCE
+
 # Main target
 # Depend on 'all' to ensure versioned SQL files are generated first
 # Depend on control.mk (which defines EXTENSION__CURRENT_VERSION__FILES)

@@ -257,6 +257,8 @@ pgxntool can generate pg_tle (Trusted Language Extensions) registration SQL for 
 
 - `make run-pgtle` - Registers all extensions with pg_tle by executing the generated pg_tle registration SQL files. Requires pg_tle to already be installed in the target database (`CREATE EXTENSION pg_tle;`) -- it does not create the extension itself, and errors out telling you to run `make check-pgtle` if it's missing. Depends on `pgtle`, so it generates the SQL files first if needed. Assumes `PG*` environment variables are configured.
 
+- If an old version is created and `make run-pgtle` reports different SQL or `requires`, `make run-pgtle PGXNTOOL_PGTLE_FORCE=yes` replaces what it can and warns about the rest (README.asc: "Recovering when an old version is created"). Old versions get the current control file's settings; see the README.asc appendix "Old Versions and the Current Control File".
+
 **Version notation:**
 - `X.Y.Z+` means >= X.Y.Z
 - `X.Y.Z-A.B.C` means >= X.Y.Z and < A.B.C (note boundary)
