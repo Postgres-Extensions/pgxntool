@@ -54,8 +54,10 @@
 #   PGXNTOOL_PGTLE_REREGISTER_VERSIONS
 #       Space-separated versions to re-register on every run, unless the
 #       extension is created (default: stable; empty means none). Applies to
-#       a listed version and to upgrade paths that end at it. Entries may
-#       contain only letters, digits and . _ + - . make exports it from base.mk.
+#       the default version, when listed, and to upgrade paths that end at a
+#       listed version; a listed version that matches neither is ignored.
+#       Entries may contain only letters, digits and . _ + - . make exports it
+#       from base.mk.
 #
 #   PGXNTOOL_PGTLE_REGISTER_FUNCTION_NAME
 #       Name of the pg_temp function the generated SQL registers through
@@ -118,10 +120,14 @@
 #     pg_tle/1.5.0+/{extension}.sql
 #
 #   Each file contains:
-#     - All versions of the extension
-#     - All upgrade paths between versions
+#     - The default version's install script only (not older versions')
+#     - All upgrade scripts
 #     - Default version configuration
 #     - Complete installation instructions
+#
+#   Older versions are reached through the upgrade scripts. Under pg_tle,
+#   CREATE EXTENSION ... VERSION '<old>' therefore works only if that version
+#   was registered while it was the default version.
 #
 #   For --get-dir: Outputs the directory path to stdout.
 #
@@ -187,16 +193,12 @@ COMMENT=""
 REQUIRES=""
 SCHEMA=""
 MODULE_PATHNAME=""
-VERSION_FILES=()
+DEFAULT_VERSION_FILE=""
 UPGRADE_FILES=()
 
-debug 30 "Global arrays initialized: VERSION_FILES=${#VERSION_FILES[@]}, UPGRADE_FILES=${#UPGRADE_FILES[@]}"
+debug 30 "Global arrays initialized: UPGRADE_FILES=${#UPGRADE_FILES[@]}"
 PGTLE_VERSION=""  # Empty = generate all
 GET_DIR_VERSION=""  # For --get-dir option
-
-# Arrays (populated from SQL discovery)
-VERSION_FILES=()
-UPGRADE_FILES=()
 
 # Parse and validate a version string
 # Extracts numeric version (major.minor.patch) from version strings
@@ -590,23 +592,17 @@ discover_sql_files() {
         cp "$base_file" "$default_version_file"
     fi
 
-    # Find versioned files: sql/{ext}--{version}.sql
-    # Use find to get proper null-delimited output, then filter out upgrade scripts
-    VERSION_FILES=()  # Reset array
-    debug 40 "discover_sql_files: Reset VERSION_FILES array"
-    while IFS= read -r -d '' file; do
-        local basename=$(basename "$file" .sql)
-        local dash_count=$(echo "$basename" | grep -o -- "--" | wc -l | tr -d '[:space:]')
-        # Skip upgrade scripts (they have 2 dashes)
-        if [ "$dash_count" -ne 1 ]; then
-            continue
-        fi
-        # Error on empty version files
-        if [ ! -s "$file" ]; then
-            die 1 "Empty version file found: $file"
-        fi
-        VERSION_FILES+=("$file")
-    done < <(find sql/ -maxdepth 1 -name "${EXTENSION}--*.sql" -print0 2>/dev/null | sort -zV)
+    # Only the default version's script is registered; older versions are
+    # reached through the upgrade scripts.
+    if [ ! -f "$default_version_file" ]; then
+        die 1 "No versioned SQL file found for $EXTENSION default version $DEFAULT_VERSION
+       Expected: $default_version_file
+       Run 'make' first to generate it from sql/${EXTENSION}.sql"
+    fi
+    if [ ! -s "$default_version_file" ]; then
+        die 1 "Empty version file found: $default_version_file"
+    fi
+    DEFAULT_VERSION_FILE="$default_version_file"
 
     # Find upgrade scripts: sql/{ext}--{ver1}--{ver2}.sql
     # These have TWO occurrences of "--" in the filename
@@ -621,16 +617,7 @@ discover_sql_files() {
         fi
     done < <(find sql/ -maxdepth 1 -name "${EXTENSION}--*--*.sql" -print0 2>/dev/null | sort -zV)
 
-    if [ ${#VERSION_FILES[@]} -eq 0 ]; then
-        die 1 "No versioned SQL files found for $EXTENSION
-       Expected pattern: sql/${EXTENSION}--{version}.sql
-       Run 'make' first to generate versioned files from sql/${EXTENSION}.sql"
-    fi
-
-    echo "  Found ${#VERSION_FILES[@]} version file(s):" >&2
-    for f in "${VERSION_FILES[@]}"; do
-        echo "    - $f" >&2
-    done
+    echo "  Default version file: $DEFAULT_VERSION_FILE" >&2
 
     debug 40 "discover_sql_files: Checking UPGRADE_FILES array, count=${#UPGRADE_FILES[@]}"
     if array_not_empty "${#UPGRADE_FILES[@]}"; then
@@ -745,7 +732,6 @@ build_requires_array() {
 generate_header() {
     local pgtle_version="$1"
     local output_file="$2"
-    local version_count=${#VERSION_FILES[@]}
     local upgrade_count=${#UPGRADE_FILES[@]}
 
     # Determine version compatibility message
@@ -767,9 +753,8 @@ generate_header() {
  * Generated: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
  *
  * This file contains complete pg_tle registration for ${EXTENSION}:
- *   - All versions: ${version_count} version(s)
+ *   - Default version only: ${DEFAULT_VERSION}
  *   - Upgrade paths: ${upgrade_count} path(s)
- *   - Default version: ${DEFAULT_VERSION}
  *
  * Installation:
  *   Recommended: make run-pgtle
@@ -811,18 +796,21 @@ generate_register_function() {
         requires_sql="ARRAY[${REQUIRES_ARRAY}]"
     fi
 
-    local default_clause="" install_args="" schema_check=false can_refresh=true
+    local install_args="" schema_check=false can_refresh=true
     local schema_select="" schema_into="" schema_decls=""
-    local check_condition
+    local check_condition install_default
     if [ "$capability" = "no_refresh_no_schema" ]; then
         # A changed requires is an error even before the default version's
         # script is registered: 1.0.0-1.0.4 can't call install_extension for a
         # second version, so requires can't be refreshed there.
         can_refresh=false
         check_condition="(v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
+        install_default="      ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)
+      THEN
+        PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires);
+      ELSE
+        PERFORM pgtle.install_extension_version_sql(c_ext, version, sql);"
     else
-        default_clause="
-        OR version = c_default_version"
         check_condition="v_script_registered AND NOT v_reregister"
     fi
     if [ "$capability" = "refresh_with_schema" ]; then
@@ -836,6 +824,10 @@ generate_register_function() {
   c_schema CONSTANT text := ${schema_sql};
   v_reg_schema text;"
     fi
+    if [ "$capability" != "no_refresh_no_schema" ]; then
+        install_default="      ELSE
+        PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires${install_args});"
+    fi
 
     cat <<SQLEOF
 -- Registers one version or upgrade path.
@@ -844,7 +836,6 @@ CREATE FUNCTION pg_temp."${REGISTER_FUNCTION}"(version text, sql text, update_fr
 RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
 DECLARE
   c_ext CONSTANT text := '${EXTENSION}';
-  c_default_version CONSTANT text := '${DEFAULT_VERSION}';
   c_comment CONSTANT text := '${COMMENT}';
   c_requires CONSTANT text[] := ${requires_sql};
   c_reregister_versions CONSTANT text[] := ${REREGISTER_ARRAY};
@@ -889,8 +880,7 @@ BEGIN
     END IF;
   END IF;
 
-  IF update_from IS NULL AND version = c_default_version
-     AND ${check_condition}
+  IF update_from IS NULL AND ${check_condition}
   THEN
     /*
      * pg_tle keeps one control function per extension, holding the current
@@ -959,11 +949,7 @@ SQLEOF
       IF update_from IS NOT NULL
       THEN
         PERFORM pgtle.install_update_path(c_ext, update_from, version, sql);
-      ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)${default_clause}
-      THEN
-        PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires${install_args});
-      ELSE
-        PERFORM pgtle.install_extension_version_sql(c_ext, version, sql);
+${install_default}
       END IF;
     EXCEPTION WHEN dependent_objects_still_exist OR duplicate_object
     THEN
@@ -1030,13 +1016,8 @@ generate_pgtle_sql() {
     # Ensure arrays are initialized (defensive programming)
     # Arrays should already be initialized at top level, but ensure they exist
     debug 40 "generate_pgtle_sql: Checking array initialization"
-    debug 30 "generate_pgtle_sql: VERSION_FILES is ${VERSION_FILES+set}, count=${#VERSION_FILES[@]}"
     debug 30 "generate_pgtle_sql: UPGRADE_FILES is ${UPGRADE_FILES+set}, count=${#UPGRADE_FILES[@]}"
     
-    if [ -z "${VERSION_FILES+set}" ]; then
-        echo "WARNING: VERSION_FILES not set, initializing" >&2
-        VERSION_FILES=()
-    fi
     if [ -z "${UPGRADE_FILES+set}" ]; then
         echo "WARNING: UPGRADE_FILES not set, initializing" >&2
         UPGRADE_FILES=()
@@ -1058,12 +1039,8 @@ EOF
 
         generate_register_function "$capability"
 
-        # Register every version (base version first)
-        if array_not_empty "${#VERSION_FILES[@]}"; then
-            for version_file in "${VERSION_FILES[@]}"; do
-                generate_register_version "$version_file"
-            done
-        fi
+        # Register the default version only
+        generate_register_version "$DEFAULT_VERSION_FILE"
 
         # Install all upgrade paths
         local upgrade_count=${#UPGRADE_FILES[@]}
