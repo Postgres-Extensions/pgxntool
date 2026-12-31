@@ -74,23 +74,8 @@
 #       requires/schema changed. The extension itself is never dropped. See
 #       "Recovering when an old version is created" in README.asc.
 #
-# VERSION NOTATION
-#   X.Y.Z+       Works on pg_tle >= X.Y.Z
-#   X.Y.Z-A.B.C  Works on pg_tle >= X.Y.Z and < A.B.C
-#
-#   Note the boundary conditions:
-#     1.5.0+       means >= 1.5.0 (includes 1.5.0)
-#     1.4.0-1.5.0  means >= 1.4.0 and < 1.5.0 (excludes 1.5.0)
-#     1.0.0-1.4.0  means >= 1.0.0 and < 1.4.0 (excludes 1.4.0)
-#
-# SUPPORTED VERSIONS
-#   1.0.0-1.4.0  pg_tle 1.0.0 through 1.3.x: a new default version of an already
-#                registered extension is added with install_extension_version_sql,
-#                so requires and the comment are not refreshed; no schema parameter
-#   1.4.0-1.5.0  pg_tle 1.4.0 through 1.4.x: a new default version is registered
-#                with install_extension, which refreshes requires and the
-#                comment; no schema parameter
-#   1.5.0+       pg_tle 1.5.0 and later: as 1.4.0-1.5.0, plus the schema parameter
+# VERSION NOTATION AND SUPPORTED VERSIONS
+#   See pgtle_versions.md (next to this script).
 #
 # EXAMPLES
 #   # Generate all versions (default)
@@ -710,8 +695,8 @@ build_reregister_array() {
 build_force() {
     local force="${PGXNTOOL_PGTLE_FORCE-}"
     case "$force" in
-        [yY][eE][sS]) FORCE_SQL=true ;;
-        [nN][oO]|"") FORCE_SQL=false ;;
+        [Yy][Ee][Ss]) FORCE_SQL=true ;;
+        [Nn][Oo]|"") FORCE_SQL=false ;;
         *) die 1 "Invalid PGXNTOOL_PGTLE_FORCE: $force
        Must be yes or no" ;;
     esac
@@ -804,14 +789,14 @@ generate_register_function() {
         # script is registered: 1.0.0-1.0.4 can't call install_extension for a
         # second version, so requires can't be refreshed there.
         can_refresh=false
-        check_condition="(v_script_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
+        check_condition="(v_filename_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
         install_default="      ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)
       THEN
         PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires);
       ELSE
         PERFORM pgtle.install_extension_version_sql(c_ext, version, sql);"
     else
-        check_condition="v_script_registered AND NOT v_reregister"
+        check_condition="v_filename_registered AND NOT v_reregister"
     fi
     if [ "$capability" = "refresh_with_schema" ]; then
         schema_check=true
@@ -830,8 +815,10 @@ generate_register_function() {
     fi
 
     cat <<SQLEOF
--- Registers one version or upgrade path.
--- c_reregister_versions and c_force decide what happens when it is already registered.
+/*
+ * Registers one version or upgrade path.
+ * c_reregister_versions and c_force decide what happens when it is already registered.
+ */
 CREATE FUNCTION pg_temp."${REGISTER_FUNCTION}"(version text, sql text, update_from text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS \$pgxntool_pgtle_body\$
 DECLARE
@@ -842,9 +829,9 @@ DECLARE
   c_force CONSTANT boolean := ${FORCE_SQL};
   c_can_refresh CONSTANT boolean := ${can_refresh};
   v_reregister boolean;
-  v_script text;
-  v_registered text;
-  v_script_registered boolean;
+  v_filename text;
+  v_registered_sql text;
+  v_filename_registered boolean;
   v_sql_differs boolean := false;
   v_control_differs boolean := false;
   v_replace boolean;
@@ -854,27 +841,27 @@ DECLARE
     || ' Then register again. If the extension can''t be dropped, see PGXNTOOL_PGTLE_FORCE in the pgxntool README.'
   ;
 BEGIN
-  v_script := CASE WHEN update_from IS NULL
+  v_filename := CASE WHEN update_from IS NULL
     THEN format('%s--%s.sql', c_ext, version)
     ELSE format('%s--%s--%s.sql', c_ext, update_from, version)
     END
   ;
 
   -- Not available_extension_versions(): it also lists upgrade-path-only versions, which have no script function.
-  v_script_registered := to_regprocedure(format('pgtle.%I()', v_script)) IS NOT NULL;
+  v_filename_registered := to_regprocedure(format('pgtle.%I()', v_filename)) IS NOT NULL;
 
   v_reregister := coalesce(version = ANY(c_reregister_versions), false)
     AND NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = c_ext)
   ;
 
-  IF v_script_registered
+  IF v_filename_registered
   THEN
-    EXECUTE format('SELECT pgtle.%I()', v_script) INTO v_registered;
+    EXECUTE format('SELECT pgtle.%I()', v_filename) INTO v_registered_sql;
     -- pg_tle never compares SQL (its install functions raise "already installed" even for identical SQL).
-    v_sql_differs := v_registered IS DISTINCT FROM sql;
+    v_sql_differs := v_registered_sql IS DISTINCT FROM sql;
     IF v_sql_differs AND NOT v_reregister AND NOT c_force
     THEN
-      RAISE EXCEPTION '% is already registered with different SQL', v_script
+      RAISE EXCEPTION '% is already registered with different SQL', v_filename
         USING HINT = v_hint
       ;
     END IF;
@@ -921,11 +908,11 @@ SQLEOF
     cat <<SQLEOF
   END IF;
 
-  v_replace := v_script_registered
+  v_replace := v_filename_registered
     AND (v_reregister OR (c_force AND (v_sql_differs OR (v_control_differs AND c_can_refresh))))
   ;
 
-  IF v_script_registered AND NOT v_replace
+  IF v_filename_registered AND NOT v_replace
   THEN
     v_kept := true;
   ELSE
@@ -942,7 +929,7 @@ SQLEOF
            * and for any other version it also removes that version's update paths (before pg_tle 1.5.3 its pattern can
            * match other versions too, e.g. 1.0 matches 1.0.1).
            */
-          EXECUTE format('DROP FUNCTION pgtle.%I()', v_script);
+          EXECUTE format('DROP FUNCTION pgtle.%I()', v_filename);
         END IF;
       END IF;
 
@@ -964,7 +951,7 @@ ${install_default}
 
   IF v_kept AND v_sql_differs
   THEN
-    RAISE WARNING '%: kept the registered SQL, which differs from the file', v_script;
+    RAISE WARNING '%: kept the registered SQL, which differs from the file', v_filename;
   END IF;
   IF v_control_differs AND (v_kept OR NOT c_can_refresh)
   THEN
