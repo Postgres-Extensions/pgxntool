@@ -124,7 +124,7 @@
 #   - Must run from extension directory (where .control files are)
 #   - Extension must use only trusted languages (PL/pgSQL, SQL, PL/Perl, etc.)
 #   - No C code (module_pathname not supported by pg_tle)
-#   - Versioned SQL files must exist: sql/{ext}--{version}.sql
+#   - The default version's file must exist: sql/{ext}--{default_version}.sql
 #
 # EXIT STATUS
 #   0   Success
@@ -784,10 +784,13 @@ generate_register_function() {
     local install_args="" schema_check=false can_refresh=true
     local schema_select="" schema_into="" schema_decls=""
     local check_condition install_default
+    if [ "$capability" = "refresh_with_schema" ]; then
+        install_args=", c_schema"
+    fi
     if [ "$capability" = "no_refresh_no_schema" ]; then
-        # A changed requires is an error even before the default version's
-        # script is registered: 1.0.0-1.0.4 can't call install_extension for a
-        # second version, so requires can't be refreshed there.
+        # This file must also run on pg_tle before 1.1.0, where install_extension
+        # can't add a second version, so it never refreshes requires: a changed
+        # requires is an error even before the default version's script is registered.
         can_refresh=false
         check_condition="(v_filename_registered OR EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext))"
         install_default="      ELSIF NOT EXISTS (SELECT 1 FROM pgtle.available_extensions() WHERE name = c_ext)
@@ -797,21 +800,18 @@ generate_register_function() {
         PERFORM pgtle.install_extension_version_sql(c_ext, version, sql);"
     else
         check_condition="v_filename_registered AND NOT v_reregister"
+        install_default="      ELSE
+        PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires${install_args});"
     fi
     if [ "$capability" = "refresh_with_schema" ]; then
         schema_check=true
         local schema_sql="NULL"
         schema_select=", v.schema"
         schema_into=", v_reg_schema"
-        install_args=", c_schema"
         [ -n "$SCHEMA" ] && schema_sql="'${SCHEMA}'"
         schema_decls="
   c_schema CONSTANT text := ${schema_sql};
   v_reg_schema text;"
-    fi
-    if [ "$capability" != "no_refresh_no_schema" ]; then
-        install_default="      ELSE
-        PERFORM pgtle.install_extension(c_ext, version, c_comment, sql, c_requires${install_args});"
     fi
 
     cat <<SQLEOF
