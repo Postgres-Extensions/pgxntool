@@ -53,4 +53,4 @@ pg_tle 1.0.0 through 1.0.3 have no `install_extension_version_sql` (it first app
 ## For Complete Details
 
 - https://github.com/aws/pg_tle
-- `pgtle.sh --help` for the generator's options and environment variables
+- The header comment of `pgtle.sh` for the generator's options and environment variables
