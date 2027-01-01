@@ -257,6 +257,8 @@ pgxntool can generate pg_tle (Trusted Language Extensions) registration SQL for 
 
 - `make run-pgtle` - Registers all extensions with pg_tle by executing the generated pg_tle registration SQL files. Requires pg_tle to already be installed in the target database (`CREATE EXTENSION pg_tle;`) -- it does not create the extension itself, and errors out telling you to run `make check-pgtle` if it's missing. Depends on `pgtle`, so it generates the SQL files first if needed. Assumes `PG*` environment variables are configured.
 
+- If an old version is created and `make run-pgtle` reports different SQL or `requires`, `make run-pgtle PGXNTOOL_PGTLE_FORCE=yes` replaces what it can and warns about the rest (README.asc: "Recovering when an old version is created"). Old versions get the current control file's settings; see the README.asc appendix "Old Versions and the Current Control File".
+
 **Version notation:**
 - `X.Y.Z+` means >= X.Y.Z
 - `X.Y.Z-A.B.C` means >= X.Y.Z and < A.B.C (note boundary)
@@ -265,7 +267,7 @@ pgxntool can generate pg_tle (Trusted Language Extensions) registration SQL for 
 - Script: `pgxntool/pgtle.sh` (bash)
 - Parses `.control` files for metadata (NOT META.json)
 - Fixed delimiter: `$_pgtle_wrap_delimiter_$` (validated not in source)
-- Each output file contains ALL versions and ALL upgrade paths
+- Each output file contains only the default version's install script (`sql/{ext}--{default_version}.sql`) and ALL upgrade scripts; older versions are registered only while they are the default version
 - Multi-extension support (multiple .control files)
 - Output directory `pg_tle/` excluded from git
 - Depends on `make all` to ensure versioned SQL files exist first
@@ -275,7 +277,7 @@ pgxntool can generate pg_tle (Trusted Language Extensions) registration SQL for 
 - **Version files** (`sql/{ext}--{version}.sql`): Generated automatically by `make all` from base `sql/{ext}.sql` file
 - **Upgrade scripts** (`sql/{ext}--{v1}--{v2}.sql`): Created manually by users when adding new extension versions
 - The script ensures the default_version file exists if the base file exists (creates it from base file if missing)
-- All version files and upgrade scripts are discovered and included in the generated pg_tle registration SQL
+- Only the default version's file and all upgrade scripts are included in the generated pg_tle registration SQL (regular `make install` still installs every version file)
 
 **Dependencies:**
 Generated files depend on:

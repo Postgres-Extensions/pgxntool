@@ -593,6 +593,18 @@ testdeps: pgtap
 # _PGXNTOOL_CONTROL_FILES is defined above (for control.mk dependencies)
 _PGXNTOOL_EXTENSIONS = $(basename $(_PGXNTOOL_CONTROL_FILES))
 
+# Space-separated versions that pgtle.sh's generated SQL re-registers every run
+# unless the extension is created (empty means none). Exported so that the
+# environment, a Makefile and the make command line all reach pgtle.sh. The
+# default is needed here because an exported undefined variable reaches
+# pgtle.sh as empty, and empty means none.
+PGXNTOOL_PGTLE_REREGISTER_VERSIONS ?= stable
+export PGXNTOOL_PGTLE_REREGISTER_VERSIONS
+
+# Read by pgtle.sh from the environment; deliberately no default here (unset or
+# empty means pgtle.sh's default). Exported so a plain Makefile assignment reaches it.
+export PGXNTOOL_PGTLE_REGISTER_FUNCTION_NAME PGXNTOOL_PGTLE_FORCE
+
 # Main target
 # Depend on 'all' to ensure versioned SQL files are generated first
 # Depend on control.mk (which defines EXTENSION__CURRENT_VERSION__FILES)
