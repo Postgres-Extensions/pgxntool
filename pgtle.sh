@@ -78,7 +78,7 @@
 #   See pgtle_versions.md (next to this script).
 #
 # EXAMPLES
-#   # Generate all versions (default)
+#   # Generate every version range (default)
 #   pgtle.sh --extension myext
 #
 #   # Generate only for pg_tle 1.5+
@@ -433,7 +433,7 @@ main() {
     discover_sql_files
 
     if [ -z "$PGTLE_VERSION" ]; then
-        # Generate all versions
+        # Generate every version range
         for version in "${PGTLE_VERSIONS[@]}"; do
             generate_pgtle_sql "$version"
         done
